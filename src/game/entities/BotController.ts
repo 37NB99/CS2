@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { CharacterModelConfig } from '../config/characterAssets';
 import { MAP_WAYPOINTS, Waypoint } from '../config/mapWaypoints';
 import { getTeamPrimaryWeapon, WEAPON_SPECS } from '../config/weapons';
 import { CharacterPhysicsState, STAND_EYE_HEIGHT, stepCharacterPhysics } from '../engine/Physics';
@@ -38,6 +39,7 @@ const _origin = new THREE.Vector3();
 const _target = new THREE.Vector3();
 const _dir = new THREE.Vector3();
 const _muzzle = new THREE.Vector3();
+const _sharedRaycaster = new THREE.Raycaster();
 
 export class BotController {
   public readonly id: string;
@@ -79,9 +81,15 @@ export class BotController {
   private strafeTimer = 0;
   private reactionTimer = 0;
   private lockedEnemyId: string | null = null;
+  private cachedEnemyId: string | null = null;
+  private losCheckTimer = Math.random() * 0.1;
   private burstShots = 0;
   private burstPause = 0;
-  private raycaster = new THREE.Raycaster();
+
+  private fireOrigin = new THREE.Vector3();
+  private fireDir = new THREE.Vector3();
+  private fireMuzzle = new THREE.Vector3();
+  private fireEventObj: BotFireEvent;
 
   constructor(
     id: string,
@@ -91,7 +99,8 @@ export class BotController {
     spawnX: number,
     spawnY: number,
     spawnZ: number,
-    spawnYaw: number
+    spawnYaw: number,
+    characterConfig?: CharacterModelConfig
   ) {
     this.id = id;
     this.name = name;
@@ -99,6 +108,13 @@ export class BotController {
     this.isSniperRole = isSniperRole;
     this.weapon = isSniperRole ? 'awm' : getTeamPrimaryWeapon(team);
     this.ammoInMag = WEAPON_SPECS[this.weapon].magSize;
+    this.fireEventObj = {
+      shooterId: id,
+      weapon: this.weapon,
+      origin: this.fireOrigin,
+      dir: this.fireDir,
+      muzzlePos: this.fireMuzzle,
+    };
 
     this.physics = {
       x: spawnX,
@@ -117,7 +133,7 @@ export class BotController {
     this.spawnOriginZ = spawnZ;
     this.spawnProtectTimer = 1.5;
 
-    this.model = new BotCharacterModel(id, team, this.weapon);
+    this.model = new BotCharacterModel(id, team, this.weapon, characterConfig);
     this.pickNearestWaypoint();
     this.chooseNextWaypoint();
   }
@@ -147,6 +163,8 @@ export class BotController {
     this.reloadTimer = 0;
     this.fireCooldown = 0.4;
     this.lockedEnemyId = null;
+    this.cachedEnemyId = null;
+    this.losCheckTimer = Math.random() * 0.08;
     this.reactionTimer = 0;
     this.model.setSpawnProtected(true);
     this.pickNearestWaypoint();
@@ -203,10 +221,10 @@ export class BotController {
     if (dist < 0.2) return true;
     _dir.subVectors(_target, _origin).normalize();
 
-    this.raycaster.set(_origin, _dir);
-    this.raycaster.near = 0.1;
-    this.raycaster.far = dist - 0.15;
-    const hits = this.raycaster.intersectObjects(worldMeshes, false);
+    _sharedRaycaster.set(_origin, _dir);
+    _sharedRaycaster.near = 0.1;
+    _sharedRaycaster.far = dist - 0.15;
+    const hits = _sharedRaycaster.intersectObjects(worldMeshes, false);
     return hits.length === 0;
   }
 
@@ -249,19 +267,37 @@ export class BotController {
     const tune = DIFFICULTY_TUNING[difficulty];
     const myEyeY = this.physics.y + this.physics.eyeHeight;
 
-    // 1. Find closest visible enemy
+    // 1. Find closest visible enemy (staggered 10Hz LOS raycasts across bots)
+    this.losCheckTimer -= dt;
     let visibleEnemy: BotTargetCandidate | null = null;
-    let visibleDist = Infinity;
-    for (const c of candidates) {
-      if (!c.alive || c.team === this.team) continue;
-      const distSq = (c.x - this.physics.x) ** 2 + (c.z - this.physics.z) ** 2;
-      if (distSq > 58 * 58) continue;
-      if (distSq < visibleDist) {
-        const targetEyeY = c.y + c.eyeHeight - 0.12;
-        if (this.hasLineOfSight(this.physics.x, myEyeY, this.physics.z, c.x, targetEyeY, c.z, worldMeshes)) {
-          visibleDist = distSq;
-          visibleEnemy = c;
+    if (this.losCheckTimer <= 0) {
+      this.losCheckTimer = 0.1;
+      let visibleDist = Infinity;
+      for (const c of candidates) {
+        if (!c.alive || c.team === this.team) continue;
+        const distSq = (c.x - this.physics.x) ** 2 + (c.z - this.physics.z) ** 2;
+        if (distSq > 58 * 58) continue;
+        if (distSq < visibleDist) {
+          const targetEyeY = c.y + c.eyeHeight - 0.12;
+          if (this.hasLineOfSight(this.physics.x, myEyeY, this.physics.z, c.x, targetEyeY, c.z, worldMeshes)) {
+            visibleDist = distSq;
+            visibleEnemy = c;
+          }
         }
+      }
+      this.cachedEnemyId = visibleEnemy ? visibleEnemy.id : null;
+    } else if (this.cachedEnemyId) {
+      for (const c of candidates) {
+        if (c.id === this.cachedEnemyId && c.alive && c.team !== this.team) {
+          const distSq = (c.x - this.physics.x) ** 2 + (c.z - this.physics.z) ** 2;
+          if (distSq <= 58 * 58) {
+            visibleEnemy = c;
+          }
+          break;
+        }
+      }
+      if (!visibleEnemy) {
+        this.cachedEnemyId = null;
       }
     }
 
@@ -354,13 +390,11 @@ export class BotController {
           _dir.normalize();
 
           this.model.getMuzzleWorldPosition(_muzzle);
-          fireEvent = {
-            shooterId: this.id,
-            weapon: this.weapon,
-            origin: _origin.clone(),
-            dir: _dir.clone(),
-            muzzlePos: _muzzle.clone(),
-          };
+          this.fireOrigin.copy(_origin);
+          this.fireDir.copy(_dir);
+          this.fireMuzzle.copy(_muzzle);
+          this.fireEventObj.weapon = this.weapon;
+          fireEvent = this.fireEventObj;
         }
       }
     } else {

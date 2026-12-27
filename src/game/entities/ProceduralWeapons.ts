@@ -5,20 +5,14 @@ export function buildProceduralWeapon(weaponId: WeaponId): THREE.Group {
   const root = new THREE.Group();
   root.name = `procedural_${weaponId}`;
 
-  const gunmetal = new THREE.MeshStandardMaterial({
-    color: 0x26292e,
-    roughness: 0.36,
-    metalness: 0.78,
+  const gunmetal = new THREE.MeshLambertMaterial({
+    color: 0x2c3037,
   });
-  const darkPolymer = new THREE.MeshStandardMaterial({
-    color: 0x181a1e,
-    roughness: 0.72,
-    metalness: 0.12,
+  const darkPolymer = new THREE.MeshLambertMaterial({
+    color: 0x1a1c21,
   });
-  const steel = new THREE.MeshStandardMaterial({
-    color: 0x4b525c,
-    roughness: 0.28,
-    metalness: 0.88,
+  const steel = new THREE.MeshLambertMaterial({
+    color: 0x575f6b,
   });
 
   const addPart = (
@@ -60,15 +54,11 @@ export function buildProceduralWeapon(weaponId: WeaponId): THREE.Group {
     addPart(new THREE.CylinderGeometry(0.018, 0.018, 0.18, 8), steel, 0, 0.008, 0.24, Math.PI / 2);
     addPart(new THREE.BoxGeometry(0.044, 0.11, 0.14), darkPolymer, 0, -0.014, 0.29);
   } else if (weaponId === 'ak') {
-    const wood = new THREE.MeshStandardMaterial({
+    const wood = new THREE.MeshLambertMaterial({
       color: 0x7e421e,
-      roughness: 0.65,
-      metalness: 0.05,
     });
-    const bakelite = new THREE.MeshStandardMaterial({
+    const bakelite = new THREE.MeshLambertMaterial({
       color: 0x5c2b17,
-      roughness: 0.52,
-      metalness: 0.08,
     });
 
     // Stamped Receiver + Dust Cover
@@ -90,15 +80,12 @@ export function buildProceduralWeapon(weaponId: WeaponId): THREE.Group {
     addPart(new THREE.BoxGeometry(0.042, 0.095, 0.22), wood, 0, -0.022, 0.26, 0.08, 0, 0);
   } else {
     // AWM Olive-Drab Sniper Chassis
-    const olive = new THREE.MeshStandardMaterial({
+    const olive = new THREE.MeshLambertMaterial({
       color: 0x4b5e3c,
-      roughness: 0.72,
-      metalness: 0.08,
     });
-    const lensGlass = new THREE.MeshStandardMaterial({
-      color: 0x0f2744,
-      roughness: 0.12,
-      metalness: 0.92,
+    const lensGlass = new THREE.MeshLambertMaterial({
+      color: 0x163963,
+      emissive: 0x0a1c36,
     });
 
     // Chassis + Forend

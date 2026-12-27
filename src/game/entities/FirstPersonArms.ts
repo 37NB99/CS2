@@ -16,6 +16,7 @@ const _tmpVec = new THREE.Vector3();
 const _targetWorld = new THREE.Vector3();
 const _dir = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
+const _fwdZ = new THREE.Vector3(0, 0, 1);
 const _quat = new THREE.Quaternion();
 
 export class FirstPersonArms {
@@ -28,21 +29,21 @@ export class FirstPersonArms {
   private geometries: THREE.BufferGeometry[] = [];
 
   // Shared materials swapped/colored by team
-  private sleeveMat: THREE.MeshStandardMaterial;
-  private forearmSkinMat: THREE.MeshStandardMaterial;
-  private gloveMat: THREE.MeshStandardMaterial;
-  private accentMat: THREE.MeshStandardMaterial;
-  private strapMat: THREE.MeshStandardMaterial;
+  private sleeveMat: THREE.MeshLambertMaterial;
+  private forearmSkinMat: THREE.MeshLambertMaterial;
+  private gloveMat: THREE.MeshLambertMaterial;
+  private accentMat: THREE.MeshLambertMaterial;
+  private strapMat: THREE.MeshLambertMaterial;
 
   constructor(team: Team) {
     this.team = team;
     this.group.name = 'FirstPersonArms';
 
-    this.sleeveMat = new THREE.MeshStandardMaterial({ color: 0x2b3648, roughness: 0.85, metalness: 0.05 });
-    this.forearmSkinMat = new THREE.MeshStandardMaterial({ color: 0xc99674, roughness: 0.72, metalness: 0.02 });
-    this.gloveMat = new THREE.MeshStandardMaterial({ color: 0x22262e, roughness: 0.78, metalness: 0.08 });
-    this.accentMat = new THREE.MeshStandardMaterial({ color: 0x12151a, roughness: 0.35, metalness: 0.45 });
-    this.strapMat = new THREE.MeshStandardMaterial({ color: 0x3b424c, roughness: 0.65, metalness: 0.15 });
+    this.sleeveMat = new THREE.MeshLambertMaterial({ color: 0x2b3648 });
+    this.forearmSkinMat = new THREE.MeshLambertMaterial({ color: 0xc99674 });
+    this.gloveMat = new THREE.MeshLambertMaterial({ color: 0x22262e });
+    this.accentMat = new THREE.MeshLambertMaterial({ color: 0x12151a });
+    this.strapMat = new THREE.MeshLambertMaterial({ color: 0x3b424c });
     this.materials.push(this.sleeveMat, this.forearmSkinMat, this.gloveMat, this.accentMat, this.strapMat);
 
     this.leftArm = this.buildArm('left');
@@ -152,8 +153,6 @@ export class FirstPersonArms {
       this.sleeveMat.color.setHex(0x283546);
       this.gloveMat.color.setHex(0x20242c);
       this.accentMat.color.setHex(0x111317);
-      this.accentMat.roughness = 0.32;
-      this.accentMat.metalness = 0.55;
       this.strapMat.color.setHex(0x3a4659);
       this.leftArm.sleeve.position.z = 0.22;
       this.rightArm.sleeve.position.z = 0.22;
@@ -166,8 +165,6 @@ export class FirstPersonArms {
       this.sleeveMat.color.setHex(0x8a7253);
       this.gloveMat.color.setHex(0x231f1e);
       this.accentMat.color.setHex(0x7c3626);
-      this.accentMat.roughness = 0.78;
-      this.accentMat.metalness = 0.05;
       this.strapMat.color.setHex(0x6e5940);
       this.leftArm.sleeve.position.z = 0.36;
       this.rightArm.sleeve.position.z = 0.36;
@@ -243,7 +240,7 @@ export class FirstPersonArms {
     arm.group.position.copy(handPos);
     _dir.subVectors(arm.shoulderOrigin, handPos).normalize();
     // Arm geometry extends along +Z from wrist, so align +Z with vector pointing to shoulder
-    _quat.setFromUnitVectors(new THREE.Vector3(0, 0, 1), _dir);
+    _quat.setFromUnitVectors(_fwdZ, _dir);
     arm.group.quaternion.copy(_quat);
     // Keep elbow upright naturally
     arm.group.up.copy(_up);

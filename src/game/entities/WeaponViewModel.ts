@@ -1,8 +1,9 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { WeaponModelConfig } from '../config/weaponAssets';
 import { Team, WeaponId } from '../types';
 import { FirstPersonArms } from './FirstPersonArms';
+import { loadGlbFromFile, loadGlbFromUrl } from './GltfLoaderFactory';
+import { optimizeObject3DAsync } from './MeshOptimizer';
 import { buildProceduralWeapon } from './ProceduralWeapons';
 
 const _box = new THREE.Box3();
@@ -21,9 +22,9 @@ export class WeaponViewModel {
   private configs: Record<WeaponId, WeaponModelConfig>;
   private activeWeapon: WeaponId = 'm4';
 
-  private gltfLoader = new GLTFLoader();
   private loadedScenes = new Map<WeaponId, THREE.Group>();
   private attemptedUrls = new Set<string>();
+  private pendingUrls = new Set<string>();
   private currentWeaponMesh: THREE.Object3D | null = null;
 
   // Animation states
@@ -127,56 +128,70 @@ export class WeaponViewModel {
     this.currentWeaponMesh = fallback;
     this.modelHolder.add(fallback);
 
-    // Attempt background GLTF load once per URL (silent graceful fallback if missing)
-    if (cfg.modelUrl && !this.attemptedUrls.has(cfg.modelUrl)) {
-      this.attemptedUrls.add(cfg.modelUrl);
+    // Attempt background GLTF load once per URL (with graceful fallback if missing)
+    if (
+      cfg.modelUrl &&
+      !this.attemptedUrls.has(cfg.modelUrl) &&
+      !this.pendingUrls.has(cfg.modelUrl)
+    ) {
+      this.pendingUrls.add(cfg.modelUrl);
       void this.tryLoadUrlModel(this.activeWeapon, cfg.modelUrl, cfg.autoNormalizeSize);
     }
   }
 
   private async tryLoadUrlModel(weaponId: WeaponId, url: string, targetSize: number): Promise<void> {
     try {
-      const response = await fetch(url, { method: 'HEAD' });
-      const contentType = response.headers.get('content-type') || '';
-      // Avoid parsing SPA HTML fallback when .glb file does not exist
-      if (!response.ok || contentType.includes('text/html')) {
+      const res = await loadGlbFromUrl(url);
+      if (res.status === 'missing') {
+        this.attemptedUrls.add(url);
         return;
       }
-      const gltf = await this.gltfLoader.loadAsync(url);
-      const normalized = this.normalizeLoadedModel(gltf.scene, targetSize);
+      if (res.status === 'error') {
+        console.warn(`[WeaponViewModel] 武器 ${weaponId} (${url}) 加载失败: ${res.message}`);
+        return;
+      }
+
+      this.attemptedUrls.add(url);
+      const normalized = await this.normalizeLoadedModel(res.gltf.scene, targetSize);
       this.loadedScenes.set(weaponId, normalized);
       if (this.activeWeapon === weaponId) {
         this.mountActiveModel();
         this.applyActiveConfig();
       }
-    } catch {
-      // Safe fallback already mounted
+    } catch (err) {
+      console.warn(`[WeaponViewModel] 武器 ${weaponId} (${url}) 处理异常:`, err);
+    } finally {
+      this.pendingUrls.delete(url);
     }
   }
 
   public async loadCustomGlbFile(weaponId: WeaponId, file: File): Promise<{ ok: boolean; message: string }> {
-    const objectUrl = URL.createObjectURL(file);
     try {
-      const gltf = await this.gltfLoader.loadAsync(objectUrl);
+      const gltf = await loadGlbFromFile(file);
       const targetSize = this.configs[weaponId].autoNormalizeSize;
-      const normalized = this.normalizeLoadedModel(gltf.scene, targetSize);
+      const normalized = await this.normalizeLoadedModel(gltf.scene, targetSize);
       this.loadedScenes.set(weaponId, normalized);
       if (this.activeWeapon === weaponId) {
         this.mountActiveModel();
         this.applyActiveConfig();
       }
-      return { ok: true, message: `已成功加载并归一化 ${file.name}` };
+      return { ok: true, message: `已成功加载并轻量化 ${file.name}` };
     } catch (err) {
+      console.warn(`[WeaponViewModel] 自定义武器模型 ${file.name} 加载失败:`, err);
       return {
         ok: false,
         message: `模型加载失败：${err instanceof Error ? err.message : '格式无效'}`,
       };
-    } finally {
-      URL.revokeObjectURL(objectUrl);
     }
   }
 
-  private normalizeLoadedModel(scene: THREE.Group, targetSize: number): THREE.Group {
+  private async normalizeLoadedModel(scene: THREE.Group, targetSize: number): Promise<THREE.Group> {
+    await optimizeObject3DAsync(scene, {
+      targetMaxTris: 8000,
+      maxTextureSize: 512,
+      useLambertMaterial: true,
+    });
+
     const wrapper = new THREE.Group();
     scene.updateMatrixWorld(true);
     _box.setFromObject(scene);
@@ -191,7 +206,7 @@ export class WeaponViewModel {
       if ((child as THREE.Mesh).isMesh) {
         const mesh = child as THREE.Mesh;
         mesh.castShadow = false;
-        mesh.receiveShadow = true;
+        mesh.receiveShadow = false;
         mesh.frustumCulled = false;
       }
     });

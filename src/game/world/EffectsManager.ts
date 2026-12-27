@@ -4,6 +4,8 @@ interface TracerItem {
   mesh: THREE.Mesh;
   life: number;
   maxLife: number;
+  baseWidth: number;
+  length: number;
 }
 
 interface CasingItem {
@@ -30,6 +32,7 @@ interface BulletDecal {
 }
 
 const _up = new THREE.Vector3(0, 1, 0);
+const _zAxis = new THREE.Vector3(0, 0, 1);
 const _dir = new THREE.Vector3();
 const _mid = new THREE.Vector3();
 const _quat = new THREE.Quaternion();
@@ -43,8 +46,9 @@ export class EffectsManager {
 
   private tracerGeo: THREE.CylinderGeometry;
   private tracerMat: THREE.MeshBasicMaterial;
+  private sniperTracerMat: THREE.MeshBasicMaterial;
   private casingGeo: THREE.CylinderGeometry;
-  private casingMat: THREE.MeshStandardMaterial;
+  private casingMat: THREE.MeshLambertMaterial;
   private sparkGeo: THREE.BoxGeometry;
   private sparkMat: THREE.MeshBasicMaterial;
   private bloodMat: THREE.MeshBasicMaterial;
@@ -57,14 +61,19 @@ export class EffectsManager {
     this.tracerMat = new THREE.MeshBasicMaterial({
       color: 0xffe484,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.78,
+      depthWrite: false,
+    });
+    this.sniperTracerMat = new THREE.MeshBasicMaterial({
+      color: 0xfff5c0,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
     });
 
     this.casingGeo = new THREE.CylinderGeometry(0.008, 0.008, 0.036, 6);
-    this.casingMat = new THREE.MeshStandardMaterial({
+    this.casingMat = new THREE.MeshLambertMaterial({
       color: 0xd4a64a,
-      metalness: 0.85,
-      roughness: 0.28,
     });
 
     this.sparkGeo = new THREE.BoxGeometry(0.045, 0.045, 0.045);
@@ -87,20 +96,21 @@ export class EffectsManager {
     const dist = start.distanceTo(end);
     if (dist < 0.25) return;
 
-    const mat = this.tracerMat.clone();
-    if (isSniper) mat.color.setHex(0xfff5c0);
+    const mat = isSniper ? this.sniperTracerMat : this.tracerMat;
     const mesh = new THREE.Mesh(this.tracerGeo, mat);
 
     _mid.addVectors(start, end).multiplyScalar(0.5);
     _dir.subVectors(end, start).normalize();
     _quat.setFromUnitVectors(_up, _dir);
 
+    const baseWidth = isSniper ? 1.8 : 1.0;
+    const maxLife = isSniper ? 0.22 : 0.09;
     mesh.position.copy(_mid);
     mesh.quaternion.copy(_quat);
-    mesh.scale.set(isSniper ? 1.8 : 1.0, dist, isSniper ? 1.8 : 1.0);
+    mesh.scale.set(baseWidth, dist, baseWidth);
 
     this.scene.add(mesh);
-    this.tracers.push({ mesh, life: isSniper ? 0.22 : 0.09, maxLife: isSniper ? 0.22 : 0.09 });
+    this.tracers.push({ mesh, life: maxLife, maxLife, baseWidth, length: dist });
   }
 
   public spawnShellCasing(origin: THREE.Vector3, rightDir: THREE.Vector3, upDir: THREE.Vector3): void {
@@ -151,7 +161,7 @@ export class EffectsManager {
       }
       const decal = new THREE.Mesh(this.decalGeo, this.decalMat);
       decal.position.copy(point).addScaledVector(normal, 0.015);
-      _quat.setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal);
+      _quat.setFromUnitVectors(_zAxis, normal);
       decal.quaternion.copy(_quat);
       this.scene.add(decal);
       this.decals.push({ mesh: decal, life: 12.0 });
@@ -164,10 +174,10 @@ export class EffectsManager {
       t.life -= dt;
       if (t.life <= 0) {
         this.scene.remove(t.mesh);
-        (t.mesh.material as THREE.Material).dispose();
         this.tracers.splice(i, 1);
       } else {
-        (t.mesh.material as THREE.MeshBasicMaterial).opacity = (t.life / t.maxLife) * 0.85;
+        const w = t.baseWidth * (t.life / t.maxLife);
+        t.mesh.scale.set(w, t.length, w);
       }
     }
 
@@ -214,7 +224,6 @@ export class EffectsManager {
   public clearAll(): void {
     for (const t of this.tracers) {
       this.scene.remove(t.mesh);
-      (t.mesh.material as THREE.Material).dispose();
     }
     this.tracers = [];
     for (const c of this.casings) this.scene.remove(c.mesh);
@@ -229,6 +238,7 @@ export class EffectsManager {
     this.clearAll();
     this.tracerGeo.dispose();
     this.tracerMat.dispose();
+    this.sniperTracerMat.dispose();
     this.casingGeo.dispose();
     this.casingMat.dispose();
     this.sparkGeo.dispose();

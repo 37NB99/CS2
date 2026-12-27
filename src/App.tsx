@@ -4,6 +4,7 @@ import { MainMenu } from './components/MainMenu';
 import { MatchEndModal } from './components/MatchEndModal';
 import { PauseMenu } from './components/PauseMenu';
 import { WeaponCalibratorModal } from './components/WeaponCalibratorModal';
+import { CharacterModelConfig, cloneCharacterAssetConfigs } from './game/config/characterAssets';
 import { cloneWeaponAssetConfigs, WeaponModelConfig } from './game/config/weaponAssets';
 import { GameEngine } from './game/engine/GameEngine';
 import { BotDifficulty, GameSettings, HudSnapshot, Team, WeaponId } from './game/types';
@@ -41,6 +42,9 @@ export default function App() {
   const [weaponConfigs, setWeaponConfigs] = useState<Record<WeaponId, WeaponModelConfig>>(() =>
     cloneWeaponAssetConfigs()
   );
+  const [characterConfigs, setCharacterConfigs] = useState<Record<Team, CharacterModelConfig>>(() =>
+    cloneCharacterAssetConfigs()
+  );
 
   useEffect(() => {
     const container = mountRef.current;
@@ -55,6 +59,7 @@ export default function App() {
     engineRef.current = engine;
     setRadarRects(engine.getMapRadarRects());
     setWeaponConfigs({ ...engine.getWeaponConfigs() });
+    setCharacterConfigs({ ...engine.getCharacterConfigs() });
 
     return () => {
       engine.dispose();
@@ -84,6 +89,7 @@ export default function App() {
     engineRef.current?.setCalibratorOpen(true);
     if (engineRef.current) {
       setWeaponConfigs({ ...engineRef.current.getWeaponConfigs() });
+      setCharacterConfigs({ ...engineRef.current.getCharacterConfigs() });
     }
   }, []);
 
@@ -118,6 +124,29 @@ export default function App() {
 
   const handleSelectCalibratorWeapon = useCallback((weaponId: WeaponId) => {
     engineRef.current?.switchCalibrationPreviewWeapon(weaponId);
+  }, []);
+
+  const handleUpdateCharacterConfig = useCallback(
+    (team: Team, partial: Partial<CharacterModelConfig>) => {
+      engineRef.current?.updateCharacterConfig(team, partial);
+      if (engineRef.current) {
+        setCharacterConfigs({ ...engineRef.current.getCharacterConfigs() });
+      }
+    },
+    []
+  );
+
+  const handleUploadCharacterGlb = useCallback(async (team: Team, file: File) => {
+    if (!engineRef.current) return { ok: false, message: '引擎未就绪' };
+    return engineRef.current.uploadCustomCharacterGlb(team, file);
+  }, []);
+
+  const handleResetCharacterProcedural = useCallback((team: Team) => {
+    engineRef.current?.resetCharacterToProcedural(team);
+  }, []);
+
+  const handleSetCharacterPreview = useCallback((team: Team | null) => {
+    engineRef.current?.setCharacterPreview(team);
   }, []);
 
   return (
@@ -160,6 +189,7 @@ export default function App() {
       {calibratorOpen && hud && (
         <WeaponCalibratorModal
           configs={weaponConfigs}
+          characterConfigs={characterConfigs}
           activeWeapon={hud.activeWeapon}
           showMuzzleMarker={showMuzzleMarker}
           onSelectWeapon={handleSelectCalibratorWeapon}
@@ -167,6 +197,10 @@ export default function App() {
           onToggleMuzzleMarker={handleToggleMuzzleMarker}
           onUploadGlb={handleUploadGlb}
           onResetProcedural={handleResetProcedural}
+          onUpdateCharacterConfig={handleUpdateCharacterConfig}
+          onUploadCharacterGlb={handleUploadCharacterGlb}
+          onResetCharacterProcedural={handleResetCharacterProcedural}
+          onSetCharacterPreview={handleSetCharacterPreview}
           onCloseAndResume={handleCloseCalibrator}
         />
       )}

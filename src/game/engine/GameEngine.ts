@@ -1,10 +1,11 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { cloneCharacterAssetConfigs, CharacterModelConfig } from '../config/characterAssets';
 import { SPAWN_POINTS, SpawnPoint } from '../config/mapWaypoints';
 import { cloneWeaponAssetConfigs, WeaponModelConfig } from '../config/weaponAssets';
 import { getTeamPrimaryWeapon, getTeamWeapons, WEAPON_SPECS } from '../config/weapons';
+import { BotCharacterModel, HitboxTag } from '../entities/BotCharacterModel';
 import { BotController, BotTargetCandidate } from '../entities/BotController';
-import { HitboxTag } from '../entities/BotCharacterModel';
+import { CharacterAssetCache } from '../entities/CharacterAssetCache';
 import { WeaponViewModel } from '../entities/WeaponViewModel';
 import {
   BotDifficulty,
@@ -24,6 +25,7 @@ import { EffectsManager } from '../world/EffectsManager';
 import {
   BASE_RUN_SPEED,
   CharacterPhysicsState,
+  getGroundHeightAt,
   STAND_EYE_HEIGHT,
   stepCharacterPhysics,
 } from './Physics';
@@ -68,6 +70,9 @@ export class GameEngine {
 
   private viewModel: WeaponViewModel;
   private weaponConfigs: Record<WeaponId, WeaponModelConfig> = cloneWeaponAssetConfigs();
+  private characterConfigs: Record<Team, CharacterModelConfig> = cloneCharacterAssetConfigs();
+  private previewCharacterModel: BotCharacterModel | null = null;
+  private previewCharacterTeam: Team | null = null;
 
   private raycaster = new THREE.Raycaster();
   private clock = new THREE.Clock();
@@ -144,6 +149,7 @@ export class GameEngine {
 
   // Bots
   private bots: BotController[] = [];
+  private botCandidates: BotTargetCandidate[] = [];
 
   // HUD feedback state
   private killFeed: KillFeedItem[] = [];
@@ -158,6 +164,7 @@ export class GameEngine {
   private killBannerText: string | null = null;
   private killBannerTimer = 0;
   private hudEmitTimer = 0;
+  private radarSpotTimer = 0;
 
   constructor(
     container: HTMLElement,
@@ -179,51 +186,35 @@ export class GameEngine {
 
     this.isSoftwareGl = detectSoftwareGl();
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: false,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.setPixelRatio(1);
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.enabled = false;
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
     this.scene.fog = new THREE.Fog(0xdccfb7, 52, 175);
-
-    const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmremGenerator.dispose();
 
     const aspect = (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight);
     this.camera = new THREE.PerspectiveCamera(75, aspect, 0.06, 280);
     this.camera.rotation.order = 'YXZ';
     this.scene.add(this.camera);
 
-    // Bright CS2 desert sunlight + cool sky/sand hemisphere fill
-    const sun = new THREE.DirectionalLight(0xfff1d6, 2.05);
+    // Extreme competitive lighting: directional sun + hemisphere sky/sand fill (no shadows, no PBR IBL)
+    const sun = new THREE.DirectionalLight(0xfff1d6, 1.75);
     sun.position.set(32, 58, 24);
-    sun.castShadow = !this.isSoftwareGl;
-    sun.shadow.mapSize.width = 2048;
-    sun.shadow.mapSize.height = 2048;
-    sun.shadow.camera.near = 5;
-    sun.shadow.camera.far = 145;
-    const d = 52;
-    sun.shadow.camera.left = -d;
-    sun.shadow.camera.right = d;
-    sun.shadow.camera.top = d;
-    sun.shadow.camera.bottom = -d;
-    sun.shadow.bias = -0.0005;
-    sun.shadow.normalBias = 0.02;
+    sun.castShadow = false;
     this.scene.add(sun);
 
-    const hemi = new THREE.HemisphereLight(0x9bd2ff, 0xd4b68c, 0.95);
+    const hemi = new THREE.HemisphereLight(0xa8d8ff, 0xd8bb92, 1.15);
     this.scene.add(hemi);
 
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = Math.min(2, this.renderer.capabilities.getMaxAnisotropy());
     this.map = new DesertMap(maxAniso);
     this.scene.add(this.map.group);
 
@@ -414,6 +405,8 @@ export class GameEngine {
     if (this.calibratorOpen) {
       if (document.pointerLockElement) document.exitPointerLock();
       this.phase = 'paused';
+    } else {
+      this.setCharacterPreview(null);
     }
     this.onToggleCalibrator();
     this.emitHudSnapshot();
@@ -424,6 +417,8 @@ export class GameEngine {
     if (open && document.pointerLockElement) {
       document.exitPointerLock();
       if (this.phase === 'playing') this.phase = 'paused';
+    } else if (!open) {
+      this.setCharacterPreview(null);
     }
     this.emitHudSnapshot();
   }
@@ -440,6 +435,7 @@ export class GameEngine {
   public resumeGame(): void {
     if (this.phase === 'paused') {
       this.calibratorOpen = false;
+      this.setCharacterPreview(null);
       this.phase = 'playing';
       this.requestPointerLock();
       this.emitHudSnapshot();
@@ -448,6 +444,7 @@ export class GameEngine {
 
   public returnToMenu(): void {
     if (document.pointerLockElement) document.exitPointerLock();
+    this.setCharacterPreview(null);
     this.clearBots();
     this.effects.clearAll();
     this.phase = 'menu';
@@ -497,8 +494,91 @@ export class GameEngine {
     }
   }
 
+  // Character Calibration API for F8 Panel
+  public getCharacterConfigs(): Record<Team, CharacterModelConfig> {
+    return this.characterConfigs;
+  }
+
+  public updateCharacterConfig(team: Team, partial: Partial<CharacterModelConfig>): void {
+    this.characterConfigs[team] = {
+      ...this.characterConfigs[team],
+      ...partial,
+    };
+    const cfg = this.characterConfigs[team];
+    for (const bot of this.bots) {
+      if (bot.team === team) {
+        bot.model.applyConfig(cfg);
+      }
+    }
+    if (this.previewCharacterModel && this.previewCharacterTeam === team) {
+      this.previewCharacterModel.applyConfig(cfg);
+    }
+  }
+
+  public async uploadCustomCharacterGlb(
+    team: Team,
+    file: File
+  ): Promise<{ ok: boolean; message: string }> {
+    const cfg = this.characterConfigs[team];
+    const res = await CharacterAssetCache.loadCustomFile(team, file, cfg.targetHeight);
+    if (res.ok) {
+      for (const bot of this.bots) {
+        if (bot.team === team) {
+          void bot.model.loadSharedGlbModel();
+        }
+      }
+      if (this.previewCharacterModel && this.previewCharacterTeam === team) {
+        void this.previewCharacterModel.loadSharedGlbModel();
+      }
+    }
+    return res;
+  }
+
+  public resetCharacterToProcedural(team: Team): void {
+    CharacterAssetCache.disableCustomForTeam(team);
+    for (const bot of this.bots) {
+      if (bot.team === team) {
+        bot.model.revertToProcedural();
+      }
+    }
+    if (this.previewCharacterModel && this.previewCharacterTeam === team) {
+      this.previewCharacterModel.revertToProcedural();
+    }
+  }
+
+  public setCharacterPreview(team: Team | null): void {
+    if (this.previewCharacterModel) {
+      this.scene.remove(this.previewCharacterModel.group);
+      this.previewCharacterModel.dispose();
+      this.previewCharacterModel = null;
+      this.previewCharacterTeam = null;
+    }
+    if (!team) return;
+
+    const fwdX = -Math.sin(this.playerYaw);
+    const fwdZ = -Math.cos(this.playerYaw);
+    const rightX = Math.cos(this.playerYaw);
+    const rightZ = -Math.sin(this.playerYaw);
+    const px = this.playerPhysics.x + fwdX * 2.55 - rightX * 0.48;
+    const pz = this.playerPhysics.z + fwdZ * 2.55 - rightZ * 0.48;
+    const py = getGroundHeightAt(px, pz, this.playerPhysics.y + 1.0, this.map.colliders, this.map.ramps);
+
+    const preview = new BotCharacterModel(
+      `preview_${team}`,
+      team,
+      team === 'CT' ? 'm4' : 'ak',
+      this.characterConfigs[team]
+    );
+    preview.updateVisual(px, py, pz, this.playerYaw + Math.PI, 0, false, true, 0.016);
+    this.previewCharacterModel = preview;
+    this.previewCharacterTeam = team;
+    this.scene.add(preview.group);
+  }
+
   public startMatch(playerTeam: Team, difficulty: BotDifficulty): void {
     this.sound.unlock();
+    CharacterAssetCache.clearMissingUrls();
+    this.setCharacterPreview(null);
     this.playerTeam = playerTeam;
     this.difficulty = difficulty;
     this.ctScore = 0;
@@ -549,7 +629,8 @@ export class GameEngine {
         sp.x,
         sp.y,
         sp.z,
-        sp.yaw
+        sp.yaw,
+        this.characterConfigs[playerTeam]
       );
       this.bots.push(bot);
       this.scene.add(bot.model.group);
@@ -565,7 +646,8 @@ export class GameEngine {
         sp.x,
         sp.y,
         sp.z,
-        sp.yaw
+        sp.yaw,
+        this.characterConfigs[enemyTeam]
       );
       this.bots.push(bot);
       this.scene.add(bot.model.group);
@@ -1198,27 +1280,52 @@ export class GameEngine {
   }
 
   private stepBots(dt: number): void {
-    // Build candidate list once per frame
-    const candidates: BotTargetCandidate[] = this.bots.map((b) => ({
-      id: b.id,
-      team: b.team,
-      alive: b.alive,
-      spawnProtected: b.spawnProtectTimer > 0,
-      x: b.physics.x,
-      y: b.physics.y,
-      z: b.physics.z,
-      eyeHeight: b.physics.eyeHeight,
-    }));
-    candidates.push({
-      id: 'player',
-      team: this.playerTeam,
-      alive: this.playerAlive,
-      spawnProtected: this.playerSpawnProtect > 0,
-      x: this.playerPhysics.x,
-      y: this.playerPhysics.y,
-      z: this.playerPhysics.z,
-      eyeHeight: this.playerPhysics.eyeHeight,
-    });
+    // Update reusable candidate pool in-place (zero per-frame array/object allocation)
+    const needed = this.bots.length + 1;
+    while (this.botCandidates.length < needed) {
+      this.botCandidates.push({
+        id: '',
+        team: 'CT',
+        alive: false,
+        spawnProtected: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        eyeHeight: STAND_EYE_HEIGHT,
+      });
+    }
+    this.botCandidates.length = needed;
+
+    for (let i = 0; i < this.bots.length; i++) {
+      const b = this.bots[i];
+      const c = this.botCandidates[i];
+      c.id = b.id;
+      c.team = b.team;
+      c.alive = b.alive;
+      c.spawnProtected = b.spawnProtectTimer > 0;
+      c.x = b.physics.x;
+      c.y = b.physics.y;
+      c.z = b.physics.z;
+      c.eyeHeight = b.physics.eyeHeight;
+    }
+
+    const pc = this.botCandidates[this.bots.length];
+    pc.id = 'player';
+    pc.team = this.playerTeam;
+    pc.alive = this.playerAlive;
+    pc.spawnProtected = this.playerSpawnProtect > 0;
+    pc.x = this.playerPhysics.x;
+    pc.y = this.playerPhysics.y;
+    pc.z = this.playerPhysics.z;
+    pc.eyeHeight = this.playerPhysics.eyeHeight;
+
+    const candidates = this.botCandidates;
+
+    this.radarSpotTimer -= dt;
+    const runRadarSpot = this.radarSpotTimer <= 0;
+    if (runRadarSpot) {
+      this.radarSpotTimer = 0.12;
+    }
 
     for (const bot of this.bots) {
       if (!bot.alive) {
@@ -1261,8 +1368,8 @@ export class GameEngine {
         );
       }
 
-      // Mark enemy bots within player's clear sightline for radar
-      if (bot.team !== this.playerTeam && this.playerAlive) {
+      // Mark enemy bots within player's clear sightline for radar (~8Hz throttled)
+      if (runRadarSpot && bot.team !== this.playerTeam && this.playerAlive) {
         const dist = Math.hypot(bot.physics.x - this.playerPhysics.x, bot.physics.z - this.playerPhysics.z);
         if (dist < 42) {
           _rayOrigin.set(this.playerPhysics.x, this.playerPhysics.y + this.playerPhysics.eyeHeight, this.playerPhysics.z);
@@ -1401,6 +1508,7 @@ export class GameEngine {
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.unbindEvents();
+    this.setCharacterPreview(null);
     this.clearBots();
     this.effects.dispose();
     this.viewModel.dispose();
