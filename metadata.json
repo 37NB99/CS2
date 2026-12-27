@@ -1,0 +1,6 @@
+{
+  "name": "沙尘行动 5v5 战术竞技",
+  "description": "基于 Three.js 构建的 CS2 风格 3D 战术射击网页游戏，支持 5v5 团队死斗、阵营专属武器、急停弹道、AI Bot 对战与 F8 枪械模型热替换校准。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
